@@ -21,9 +21,9 @@ def ingest_pdf(filename: str, file_bytes: bytes):
         logger.error(f"Error ingesting PDF {filename}: {str(e)}")
         raise Exception(f"Failed to ingest PDF: {str(e)}")
 
-def ingest_website(url: str):
+async def ingest_website(url: str):
     try:
-        chunks = extract_website_chunks(url)
+        chunks = await extract_website_chunks(url)
         for chunk in chunks:
             emb = embed_text(chunk["text"])
             add_to_index(emb, chunk)
