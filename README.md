@@ -6,7 +6,7 @@ This Retrieval-Augmented Generation (RAG) system allows you to ingest documents 
 
 ## Prerequisites
 
-- Python 3.8+
+- Python 3.9 or newer (Crawl4AI 0.7+ targets Python 3.10+; this repo pins Crawl4AI below 0.7 so 3.9 stays supported. Use Python 3.10+ and relax that pin if you want the newest Crawl4AI.)
 - Ollama installed locally (for LLM inference)
 - At least one model downloaded in Ollama (e.g., mistral)
 
@@ -18,7 +18,7 @@ This Retrieval-Augmented Generation (RAG) system allows you to ingest documents 
    cd rag_chatbot
    ```
 
-2. Create a virtual environment:
+2. Create **one** virtual environment named `venv` in the project root (avoid extra folders like `.venv` or `.venv_test`):
    ```bash
    python -m venv venv
    source venv/bin/activate  # On Windows: venv\Scripts\activate
@@ -29,22 +29,23 @@ This Retrieval-Augmented Generation (RAG) system allows you to ingest documents 
    pip install -r requirements.txt
    ```
 
+4. Install the browser used by Crawl4AI (Playwright):
+   ```bash
+   playwright install chromium
+   ```
+
+   The first PDF ingest may download Docling layout models; the first crawl may be slower while Playwright starts.
+
+5. **Optional:** Crawl4AI stores its SQLite DB under `./.crawl4ai/` in the repo (see `CRAWL4_AI_BASE_DIRECTORY` in [`loaders/web_scraper.py`](loaders/web_scraper.py)). Set `CRAWL4_AI_BASE_DIRECTORY` to another directory if you prefer a different location.
+
 ## Requirements
 
-Create a `requirements.txt` file with the following dependencies:
+Key dependencies are listed in [`requirements.txt`](requirements.txt), including:
 
-```
-fastapi==0.104.1
-uvicorn==0.23.2
-pydantic==2.4.2
-python-multipart==0.0.6
-requests==2.31.0
-PyPDF2==1.26.0
-beautifulsoup4==4.12.2
-sentence-transformers==2.2.2
-faiss-cpu==1.7.4
-numpy==1.24.3
-```
+- **FastAPI**, **uvicorn**, **pydantic**, **python-multipart**, **requests**
+- **sentence-transformers**, **faiss-cpu**, **numpy** (embeddings and vector index)
+- **docling** — PDF (and other office formats) → structured markdown for chunking
+- **crawl4ai** — async browser crawl, JS rendering, markdown-focused extraction (Playwright)
 
 ## Project Structure
 
@@ -226,6 +227,12 @@ curl -X GET http://localhost:8000/status/vector-store
 
 4. **Empty responses from the LLM**:
    - Solution: Check that Ollama is running and the model is properly loaded
+
+5. **Website ingest fails or mentions Playwright**:
+   - Solution: Run `playwright install chromium` inside the same virtual environment.
+
+6. **Permission errors for `~/.crawl4ai`**:
+   - Solution: The app defaults `CRAWL4_AI_BASE_DIRECTORY` to the project root so data lives in `./.crawl4ai/`. Ensure the process can write to the project directory.
 
 ### Logs
 
