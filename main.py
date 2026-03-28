@@ -42,7 +42,7 @@ async def ingest_pdf_endpoint(file: UploadFile = File(...)):
 @app.post("/ingest/website")
 async def ingest_website_endpoint(request: WebsiteIngest):
     try:
-        chunks = ingest_website(request.url)
+        chunks = await ingest_website(request.url)
         return {"message": "Website ingested", "chunks": len(chunks)}
     except Exception as e:
         logger.error(f"Error ingesting website: {str(e)}")
