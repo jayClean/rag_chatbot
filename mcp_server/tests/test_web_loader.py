@@ -15,9 +15,14 @@ def test_assert_public_host_rejects_loopback_ip():
         _assert_public_host("http://127.0.0.1/x")
 
 
-def test_assert_public_host_allows_public_hostname():
-    # example.com resolves publicly; this only exercises DNS resolution + the
-    # private/loopback check, no HTTP request is made.
+@patch("mcp_server.web_loader.socket.getaddrinfo")
+def test_assert_public_host_allows_public_hostname(mock_getaddrinfo):
+    # Mock socket.getaddrinfo to return a public IP without making a real DNS call.
+    # Returns getaddrinfo format: [(family, type, proto, canonname, sockaddr)]
+    mock_getaddrinfo.return_value = [(2, 1, 6, "", ("93.184.216.34", 0))]
+
+    # example.com resolves to a public IP; this exercises DNS resolution + the
+    # private/loopback check, no HTTP request or real DNS call is made.
     _assert_public_host("https://example.com")
 
 

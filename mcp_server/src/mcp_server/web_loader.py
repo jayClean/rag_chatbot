@@ -10,6 +10,10 @@ class SSRFError(Exception):
     pass
 
 
+# NOTE: Known limitation - DNS rebinding TOCTOU gap:
+# This function validates DNS resolution at check-time, but requests.get() in fetch_page_text
+# will re-resolve independently. A DNS-rebinding attack could theoretically bypass this check
+# between validation and fetch. Full IP-pinning mitigation is deferred.
 def _assert_public_host(url: str) -> None:
     hostname = urlparse(url).hostname
     if not hostname:
