@@ -1,0 +1,6 @@
+anthropic[mcp]==0.120.2
+mcp==2.0.0
+fastapi==0.141.1
+uvicorn==0.52.1
+pydantic-settings==2.14.2
+slowapi==0.1.10
