@@ -1,6 +1,7 @@
 from mcp.server import MCPServer
 
 from . import tools
+from .auth import BearerAuthMiddleware
 from .config import settings
 
 
@@ -17,7 +18,11 @@ def create_server() -> MCPServer:
 def main() -> None:
     mcp = create_server()
     if settings.mcp_server_transport == "streamable-http":
-        mcp.run(transport="streamable-http", host=settings.mcp_server_host, port=settings.mcp_server_port)
+        app = mcp.streamable_http_app(host=settings.mcp_server_host)
+        app.add_middleware(BearerAuthMiddleware, token=settings.mcp_server_auth_token)
+        import uvicorn
+
+        uvicorn.run(app, host=settings.mcp_server_host, port=settings.mcp_server_port)
     else:
         mcp.run(transport="stdio")
 
