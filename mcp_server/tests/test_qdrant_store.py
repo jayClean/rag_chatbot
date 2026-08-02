@@ -1,0 +1,66 @@
+import pytest
+from qdrant_client import QdrantClient
+
+from mcp_server.qdrant_store import QdrantStore
+
+VECTOR_SIZE = 8
+
+
+def _vector(seed: float) -> list[float]:
+    return [seed] * VECTOR_SIZE
+
+
+@pytest.fixture
+def store():
+    client = QdrantClient(location=":memory:")
+    s = QdrantStore(client=client)
+    s.ensure_collection(VECTOR_SIZE)
+    return s
+
+
+def test_upsert_then_search_returns_chunk(store):
+    count = store.upsert_chunks(
+        doc_id="doc-1",
+        source="report.pdf",
+        source_type="pdf",
+        chunks=["hello world"],
+        embeddings=[_vector(0.9)],
+        page_numbers=[1],
+    )
+    assert count == 1
+
+    results = store.search(_vector(0.9), top_k=3)
+    assert len(results) == 1
+    assert results[0]["text"] == "hello world"
+    assert results[0]["source"] == "report.pdf"
+    assert results[0]["source_type"] == "pdf"
+    assert results[0]["page"] == 1
+    assert isinstance(results[0]["score"], float)
+
+
+def test_upsert_is_idempotent_for_same_doc_id(store):
+    store.upsert_chunks("doc-1", "a.pdf", "pdf", ["v1 text"], [_vector(0.1)])
+    store.upsert_chunks("doc-1", "a.pdf", "pdf", ["v2 text"], [_vector(0.1)])
+    status = store.status()
+    assert status["vector_count"] == 1
+
+
+def test_search_filters_by_source_type(store):
+    store.upsert_chunks("doc-pdf", "a.pdf", "pdf", ["pdf content"], [_vector(0.5)])
+    store.upsert_chunks("doc-web", "http://example.com", "website", ["web content"], [_vector(0.5)])
+
+    results = store.search(_vector(0.5), top_k=10, source_type="website")
+    assert len(results) == 1
+    assert results[0]["source_type"] == "website"
+
+
+def test_delete_document_removes_its_chunks(store):
+    store.upsert_chunks("doc-1", "a.pdf", "pdf", ["chunk a", "chunk b"], [_vector(0.2), _vector(0.3)])
+    deleted = store.delete_document("doc-1")
+    assert deleted == 2
+    assert store.status()["vector_count"] == 0
+
+
+def test_status_reports_collection_name(store):
+    status = store.status()
+    assert status["collection_name"] == "documents"
