@@ -11,7 +11,12 @@ def split_text(text: str, tokenizer=None) -> list[str]:
 
     # Create a length function that uses the tokenizer
     def length_function(s: str) -> int:
-        tokens = tok.encode(s)
+        try:
+            # Try to exclude special tokens for real HuggingFace tokenizers
+            tokens = tok.encode(s, add_special_tokens=False)
+        except TypeError:
+            # Fall back for test doubles that don't support add_special_tokens kwarg
+            tokens = tok.encode(s)
         return len(tokens)
 
     splitter = RecursiveCharacterTextSplitter(
