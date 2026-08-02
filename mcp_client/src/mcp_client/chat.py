@@ -1,36 +1,80 @@
-from anthropic import AsyncAnthropic
-from anthropic.lib.tools.mcp import async_mcp_tool
+from ollama import AsyncClient
 
 from .config import settings
 from .mcp_connection import mcp_session
 from .prompt import SYSTEM_PROMPT
 
-_client = AsyncAnthropic(api_key=settings.anthropic_api_key)
+MAX_TOOL_ITERATIONS = 10
+
+_client = AsyncClient(host=settings.ollama_host)
+
+
+def _mcp_tool_to_ollama_tool(tool) -> dict:
+    """Convert an MCP Tool (name/description/inputSchema) into the tool-definition
+    dict shape the Ollama chat API expects: {"type": "function", "function": {...}}.
+    """
+    return {
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description or "",
+            "parameters": tool.inputSchema,
+        },
+    }
+
+
+def _extract_text(content_blocks) -> str:
+    """Join the text of all text content blocks in an MCP CallToolResult.content list."""
+    return "".join(block.text for block in content_blocks if getattr(block, "text", None))
 
 
 async def run_chat_turn(history: list[dict], user_message: str) -> dict:
-    messages = list(history) + [{"role": "user", "content": user_message}]
+    messages: list[dict] = list(history) + [{"role": "user", "content": user_message}]
+    tool_calls_made: list[str] = []
+    final_text = ""
 
     async with mcp_session() as session:
         tools_result = await session.list_tools()
-        tools = [async_mcp_tool(t, session) for t in tools_result.tools]
+        ollama_tools = [_mcp_tool_to_ollama_tool(t) for t in tools_result.tools]
 
-        runner = _client.beta.messages.tool_runner(
-            model=settings.anthropic_model,
-            max_tokens=2048,
-            system=SYSTEM_PROMPT,
-            tools=tools,
-            messages=messages,
-        )
+        for _ in range(MAX_TOOL_ITERATIONS):
+            response = await _client.chat(
+                model=settings.ollama_model,
+                messages=[{"role": "system", "content": SYSTEM_PROMPT}] + messages,
+                tools=ollama_tools,
+            )
+            message = response.message
+            final_text = message.content or ""
 
-        final_text = ""
-        tool_calls_made: list[str] = []
-        async for msg in runner:
-            for block in msg.content:
-                if block.type == "text":
-                    final_text = block.text
-                elif block.type == "tool_use":
-                    tool_calls_made.append(block.name)
+            if not message.tool_calls:
+                break
+
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": message.content or "",
+                    "tool_calls": [
+                        {
+                            "function": {
+                                "name": tc.function.name,
+                                "arguments": dict(tc.function.arguments),
+                            }
+                        }
+                        for tc in message.tool_calls
+                    ],
+                }
+            )
+
+            for tc in message.tool_calls:
+                tool_name = tc.function.name
+                tool_args = dict(tc.function.arguments)
+                tool_calls_made.append(tool_name)
+
+                result = await session.call_tool(tool_name, tool_args)
+                # Even on error, surface the text so the model can see and react
+                # to it rather than silently swallowing the failure.
+                text = _extract_text(result.content)
+                messages.append({"role": "tool", "tool_name": tool_name, "content": text})
 
     messages.append({"role": "assistant", "content": final_text})
     return {"answer": final_text, "history": messages, "tool_calls": tool_calls_made}

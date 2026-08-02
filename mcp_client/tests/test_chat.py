@@ -5,75 +5,185 @@ import pytest
 
 from mcp_client.chat import run_chat_turn
 from mcp_client.config import settings
-from mcp_client.prompt import SYSTEM_PROMPT
 
 
-class _FakeContentBlock:
-    def __init__(self, type_, text=None, name=None):
-        self.type = type_
-        self.text = text
+class _FakeFunction:
+    def __init__(self, name, arguments):
         self.name = name
+        self.arguments = arguments
 
 
-class _FakeRunner:
-    """Mimics client.beta.messages.tool_runner()'s async iteration protocol."""
+class _FakeToolCall:
+    def __init__(self, name, arguments):
+        self.function = _FakeFunction(name, arguments)
 
-    def __init__(self, messages):
-        self._messages = messages
 
-    def __aiter__(self):
-        return self._gen()
+class _FakeMessage:
+    def __init__(self, content, tool_calls=None):
+        self.content = content
+        self.tool_calls = tool_calls
 
-    async def _gen(self):
-        for m in self._messages:
-            yield m
+
+class _FakeChatResponse:
+    def __init__(self, content, tool_calls=None):
+        self.message = _FakeMessage(content, tool_calls)
+
+
+class _FakeSessionCtx:
+    def __init__(self, session):
+        self._session = session
+
+    async def __aenter__(self):
+        return self._session
+
+    async def __aexit__(self, *args):
+        return False
+
+
+class _FakeTextBlock:
+    def __init__(self, text):
+        self.text = text
 
 
 @pytest.mark.asyncio
 async def test_run_chat_turn_returns_final_text_and_updates_history():
-    # Add multiple text blocks to test that we extract the LAST one, not the first
-    fake_initial_msg = SimpleNamespace(content=[_FakeContentBlock("text", text="Earlier answer")])
-    fake_tool_call_msg = SimpleNamespace(content=[_FakeContentBlock("tool_use", name="search_docs")])
-    fake_final_msg = SimpleNamespace(content=[_FakeContentBlock("text", text="The answer is 42.")])
-    fake_runner = _FakeRunner([fake_initial_msg, fake_tool_call_msg, fake_final_msg])
+    # Round 1: model requests a tool call. It also happens to include some
+    # (should-be-ignored) text -- the final answer must come from the LAST
+    # round, not this one, to guard against the "first text wins" bug.
+    tool_call_response = _FakeChatResponse(
+        content="Let me look that up.",
+        tool_calls=[_FakeToolCall("search_docs", {"query": "the answer"})],
+    )
+    # Round 2: model returns the final answer with no further tool calls.
+    final_response = _FakeChatResponse(content="The answer is 42.", tool_calls=None)
+
+    mock_chat = AsyncMock(side_effect=[tool_call_response, final_response])
 
     fake_session = AsyncMock()
-    fake_session.list_tools.return_value = SimpleNamespace(tools=[SimpleNamespace(name="search_docs")])
+    fake_session.list_tools.return_value = SimpleNamespace(
+        tools=[
+            SimpleNamespace(
+                name="search_docs",
+                description="Search the docs",
+                inputSchema={
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"],
+                },
+            )
+        ]
+    )
+    fake_session.call_tool.return_value = SimpleNamespace(
+        content=[_FakeTextBlock("doc result: 42")], is_error=False
+    )
 
-    class _FakeSessionCtx:
-        async def __aenter__(self):
-            return fake_session
-
-        async def __aexit__(self, *args):
-            return False
-
-    with patch("mcp_client.chat.mcp_session", return_value=_FakeSessionCtx()), \
-         patch("mcp_client.chat.async_mcp_tool", side_effect=lambda t, s: t) as mock_async_mcp_tool, \
-         patch.object(
-             type(__import__("mcp_client.chat", fromlist=["_client"])._client.beta.messages),
-             "tool_runner",
-             return_value=fake_runner,
-         ) as mock_tool_runner:
+    with patch("mcp_client.chat.mcp_session", return_value=_FakeSessionCtx(fake_session)), \
+         patch("mcp_client.chat._client.chat", mock_chat):
         result = await run_chat_turn(history=[], user_message="What is the answer?")
 
-    # Gap 1: Assert that list_tools was called
+    # list_tools was actually called to build the tool defs.
     fake_session.list_tools.assert_called_once()
 
-    # Gap 2: Assert that async_mcp_tool was called once per tool
-    mock_async_mcp_tool.assert_called_once()
+    # call_tool was invoked with the tool name + parsed arguments from the
+    # mocked tool-call response, not hardcoded.
+    fake_session.call_tool.assert_called_once_with("search_docs", {"query": "the answer"})
 
-    # Gap 2: Assert that tool_runner was called with correct kwargs
-    mock_tool_runner.assert_called_once()
-    call_kwargs = mock_tool_runner.call_args[1]
-    assert call_kwargs["model"] == settings.anthropic_model
-    assert call_kwargs["system"] == SYSTEM_PROMPT
-    # The messages list may be mutated after the call, so check the first element
-    # which was what was passed to tool_runner originally
-    assert call_kwargs["messages"][0] == {"role": "user", "content": "What is the answer?"}
+    # The Ollama chat endpoint was called twice (tool round + final round).
+    assert mock_chat.call_count == 2
+    first_call_kwargs = mock_chat.call_args_list[0].kwargs
+    assert first_call_kwargs["model"] == settings.ollama_model
+    assert first_call_kwargs["tools"][0]["function"]["name"] == "search_docs"
 
-    # Gap 3: Assert that we extract the LAST text block, not the first
-    # (The test now has multiple text blocks, so this properly exercises the behavior)
+    # Gap: the LAST round's text wins, not the first round's text.
     assert result["answer"] == "The answer is 42."
     assert result["tool_calls"] == ["search_docs"]
-    assert result["history"][-2] == {"role": "user", "content": "What is the answer?"}
+
+    # History ends on the user turn followed by the final assistant turn,
+    # with the intermediate tool-call bookkeeping in between.
+    assert result["history"][0] == {"role": "user", "content": "What is the answer?"}
     assert result["history"][-1] == {"role": "assistant", "content": "The answer is 42."}
+
+
+@pytest.mark.asyncio
+async def test_run_chat_turn_returns_final_text_with_no_tool_calls():
+    final_response = _FakeChatResponse(content="No tools needed.", tool_calls=None)
+    mock_chat = AsyncMock(side_effect=[final_response])
+
+    fake_session = AsyncMock()
+    fake_session.list_tools.return_value = SimpleNamespace(tools=[])
+
+    with patch("mcp_client.chat.mcp_session", return_value=_FakeSessionCtx(fake_session)), \
+         patch("mcp_client.chat._client.chat", mock_chat):
+        result = await run_chat_turn(history=[], user_message="Hello")
+
+    fake_session.call_tool.assert_not_called()
+    assert result["answer"] == "No tools needed."
+    assert result["tool_calls"] == []
+    assert result["history"][-1] == {"role": "assistant", "content": "No tools needed."}
+
+
+@pytest.mark.asyncio
+async def test_run_chat_turn_caps_tool_call_iterations():
+    # The model keeps requesting tool calls forever; we must stop after the
+    # cap rather than looping infinitely, and return the last response's text.
+    looping_response = _FakeChatResponse(
+        content="still working",
+        tool_calls=[_FakeToolCall("search_docs", {"query": "x"})],
+    )
+    mock_chat = AsyncMock(return_value=looping_response)
+
+    fake_session = AsyncMock()
+    fake_session.list_tools.return_value = SimpleNamespace(
+        tools=[
+            SimpleNamespace(
+                name="search_docs",
+                description="Search the docs",
+                inputSchema={"type": "object", "properties": {}},
+            )
+        ]
+    )
+    fake_session.call_tool.return_value = SimpleNamespace(
+        content=[_FakeTextBlock("result")], is_error=False
+    )
+
+    with patch("mcp_client.chat.mcp_session", return_value=_FakeSessionCtx(fake_session)), \
+         patch("mcp_client.chat._client.chat", mock_chat):
+        result = await run_chat_turn(history=[], user_message="Loop forever please")
+
+    assert mock_chat.call_count == 10
+    assert result["answer"] == "still working"
+    assert len(result["tool_calls"]) == 10
+
+
+@pytest.mark.asyncio
+async def test_run_chat_turn_includes_error_text_from_failed_tool_call():
+    tool_call_response = _FakeChatResponse(
+        content="",
+        tool_calls=[_FakeToolCall("search_docs", {"query": "bad"})],
+    )
+    final_response = _FakeChatResponse(content="Handled the error.", tool_calls=None)
+    mock_chat = AsyncMock(side_effect=[tool_call_response, final_response])
+
+    fake_session = AsyncMock()
+    fake_session.list_tools.return_value = SimpleNamespace(
+        tools=[
+            SimpleNamespace(
+                name="search_docs",
+                description="Search the docs",
+                inputSchema={"type": "object", "properties": {}},
+            )
+        ]
+    )
+    fake_session.call_tool.return_value = SimpleNamespace(
+        content=[_FakeTextBlock("boom: tool failed")], is_error=True
+    )
+
+    with patch("mcp_client.chat.mcp_session", return_value=_FakeSessionCtx(fake_session)), \
+         patch("mcp_client.chat._client.chat", mock_chat):
+        result = await run_chat_turn(history=[], user_message="Trigger an error")
+
+    # The error text must reach the model as a tool result, not be swallowed.
+    tool_result_entries = [m for m in result["history"] if m.get("role") == "tool"]
+    assert len(tool_result_entries) == 1
+    assert "boom: tool failed" in tool_result_entries[0]["content"]
+    assert result["answer"] == "Handled the error."
