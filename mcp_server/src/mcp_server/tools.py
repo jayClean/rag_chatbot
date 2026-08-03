@@ -33,7 +33,6 @@ def search_docs_impl(
         "search_docs started",
         extra={"tool": "search_docs", "top_k": top_k, "query_length": len(query or "")},
     )
-    logger.debug("search_docs query", extra={"tool": "search_docs", "query": query})
     try:
         if not query or len(query) > 2000:
             raise ValueError("query must be 1-2000 characters")
