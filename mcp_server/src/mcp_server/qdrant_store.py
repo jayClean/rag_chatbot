@@ -1,3 +1,4 @@
+import logging
 import uuid
 from datetime import datetime, timezone
 
@@ -14,6 +15,8 @@ from qdrant_client.models import (
 
 from .config import settings
 
+logger = logging.getLogger(__name__)
+
 NAMESPACE = uuid.UUID("f4d5e6a7-1234-5678-9abc-def012345678")
 
 
@@ -25,6 +28,10 @@ class QdrantStore:
     def ensure_collection(self, vector_size: int) -> None:
         existing = [c.name for c in self.client.get_collections().collections]
         if self.collection_name in existing:
+            logger.info(
+                "reused existing qdrant collection",
+                extra={"collection_name": self.collection_name},
+            )
             return
         self.client.create_collection(
             collection_name=self.collection_name,
@@ -32,6 +39,10 @@ class QdrantStore:
         )
         for field in ("source_type", "source", "doc_id"):
             self.client.create_payload_index(self.collection_name, field, PayloadSchemaType.KEYWORD)
+        logger.info(
+            "created new qdrant collection",
+            extra={"collection_name": self.collection_name, "vector_size": vector_size},
+        )
 
     def _point_id(self, doc_id: str, chunk_index: int) -> str:
         return str(uuid.uuid5(NAMESPACE, f"{doc_id}:{chunk_index}"))

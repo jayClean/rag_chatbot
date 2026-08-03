@@ -1,6 +1,7 @@
 import asyncio
 
 from .chat import run_chat_turn
+from .logging_config import configure_logging
 from .sessions import sessions
 
 
@@ -20,6 +21,7 @@ async def _repl() -> None:
 
 
 def main() -> None:
+    configure_logging()
     asyncio.run(_repl())
 
 

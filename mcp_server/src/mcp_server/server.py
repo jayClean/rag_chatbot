@@ -3,6 +3,7 @@ from mcp.server import MCPServer
 from . import tools
 from .auth import BearerAuthMiddleware
 from .config import settings
+from .logging_config import configure_logging
 
 
 def create_server() -> MCPServer:
@@ -16,6 +17,7 @@ def create_server() -> MCPServer:
 
 
 def main() -> None:
+    configure_logging()
     mcp = create_server()
     if settings.mcp_server_transport == "streamable-http":
         app = mcp.streamable_http_app(host=settings.mcp_server_host)

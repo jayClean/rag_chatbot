@@ -17,5 +17,7 @@ class Settings(BaseSettings):
     cors_allowed_origins: list[str] = ["http://localhost:5173"]
     rate_limit_per_minute: int = 60
 
+    log_level: str = "INFO"
+
 
 settings = Settings()

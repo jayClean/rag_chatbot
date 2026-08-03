@@ -21,5 +21,7 @@ class Settings(BaseSettings):
     mcp_server_port: int = 8000
     mcp_server_auth_token: str | None = None
 
+    log_level: str = "INFO"
+
 
 settings = Settings()
