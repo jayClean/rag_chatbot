@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from mcp.types import Tool
 
 from mcp_client.chat import run_chat_turn
 from mcp_client.config import settings
@@ -62,7 +63,7 @@ async def test_run_chat_turn_returns_final_text_and_updates_history():
     fake_session = AsyncMock()
     fake_session.list_tools.return_value = SimpleNamespace(
         tools=[
-            SimpleNamespace(
+            Tool(
                 name="search_docs",
                 description="Search the docs",
                 inputSchema={
@@ -135,7 +136,7 @@ async def test_run_chat_turn_caps_tool_call_iterations():
     fake_session = AsyncMock()
     fake_session.list_tools.return_value = SimpleNamespace(
         tools=[
-            SimpleNamespace(
+            Tool(
                 name="search_docs",
                 description="Search the docs",
                 inputSchema={"type": "object", "properties": {}},
@@ -167,7 +168,7 @@ async def test_run_chat_turn_includes_error_text_from_failed_tool_call():
     fake_session = AsyncMock()
     fake_session.list_tools.return_value = SimpleNamespace(
         tools=[
-            SimpleNamespace(
+            Tool(
                 name="search_docs",
                 description="Search the docs",
                 inputSchema={"type": "object", "properties": {}},

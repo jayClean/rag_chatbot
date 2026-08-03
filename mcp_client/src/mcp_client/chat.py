@@ -10,7 +10,7 @@ _client = AsyncClient(host=settings.ollama_host)
 
 
 def _mcp_tool_to_ollama_tool(tool) -> dict:
-    """Convert an MCP Tool (name/description/inputSchema) into the tool-definition
+    """Convert an MCP Tool (name/description/input_schema) into the tool-definition
     dict shape the Ollama chat API expects: {"type": "function", "function": {...}}.
     """
     return {
@@ -18,7 +18,7 @@ def _mcp_tool_to_ollama_tool(tool) -> dict:
         "function": {
             "name": tool.name,
             "description": tool.description or "",
-            "parameters": tool.inputSchema,
+            "parameters": tool.input_schema,
         },
     }
 
