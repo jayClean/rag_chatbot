@@ -1,6 +1,9 @@
 import base64
 import logging
 import uuid
+from typing import Annotated
+
+from pydantic import Field
 
 from .chunking import split_text
 from .config import settings
@@ -23,12 +26,31 @@ def get_store() -> QdrantStore:
 
 
 def search_docs_impl(
-    query: str,
-    top_k: int = 5,
-    source_type: str | None = None,
-    source: str | None = None,
+    query: Annotated[
+        str,
+        Field(description="The search query: a natural-language question or phrase to find relevant passages for. 1-2000 characters."),
+    ],
+    top_k: Annotated[
+        int,
+        Field(description="Maximum number of matching chunks to return, from 1 to 20."),
+    ] = 5,
+    source_type: Annotated[
+        str | None,
+        Field(description='Optional filter restricting results to one source type: "pdf" or "website". Omit to search all ingested documents.'),
+    ] = None,
+    source: Annotated[
+        str | None,
+        Field(description="Optional filter restricting results to one specific source (the exact filename for a PDF, or exact URL for a website). Omit to search all sources."),
+    ] = None,
 ) -> dict:
-    """Search ingested documents for chunks relevant to a query."""
+    """Search previously ingested documents for passages relevant to a question.
+
+    Always call this before answering a question that could be answered from the
+    ingested document collection, and call it again after using ingest_pdf or
+    ingest_website so the newly added content is actually searched. This tool
+    returns the most relevant text chunks with their source and a relevance
+    score — it does not generate an answer itself.
+    """
     logger.info(
         "search_docs started",
         extra={"tool": "search_docs", "top_k": top_k, "query_length": len(query or "")},
@@ -49,8 +71,24 @@ def search_docs_impl(
     return {"results": results}
 
 
-def ingest_pdf_impl(filename: str, file_content_base64: str) -> dict:
-    """Ingest a PDF document (base64-encoded file content) into the vector store."""
+def ingest_pdf_impl(
+    filename: Annotated[
+        str,
+        Field(description="The PDF's filename, used to identify this document for later search filtering or deletion."),
+    ],
+    file_content_base64: Annotated[
+        str,
+        Field(description="The raw PDF file bytes, base64-encoded."),
+    ],
+) -> dict:
+    """Add a PDF document to the searchable document collection.
+
+    Extracts, chunks, and embeds the PDF's text so it becomes searchable via
+    search_docs. Call this when the user provides a PDF (or its content) that
+    they want you to be able to answer questions about — always follow up with
+    search_docs once ingestion succeeds rather than answering from the filename
+    alone.
+    """
     try:
         raw = base64.b64decode(file_content_base64)
         logger.info(
@@ -90,8 +128,20 @@ def ingest_pdf_impl(filename: str, file_content_base64: str) -> dict:
     return {"doc_id": doc_id, "chunks_ingested": count, "status": "ok"}
 
 
-def ingest_website_impl(url: str) -> dict:
-    """Ingest a webpage's visible text content into the vector store."""
+def ingest_website_impl(
+    url: Annotated[
+        str,
+        Field(description="The full URL of the webpage to fetch and ingest, e.g. https://example.com/article."),
+    ],
+) -> dict:
+    """Fetch a webpage and add its visible text to the searchable document collection.
+
+    Extracts, chunks, and embeds the page's text so it becomes searchable via
+    search_docs. Call this when the user gives you a URL and wants you to be able
+    to answer questions about that page's content — always follow up with
+    search_docs once ingestion succeeds rather than assuming the page's content
+    from the URL alone.
+    """
     logger.info("ingest_website started", extra={"tool": "ingest_website", "url": url})
     try:
         text = fetch_page_text(url)
@@ -117,8 +167,17 @@ def ingest_website_impl(url: str) -> dict:
     return {"doc_id": doc_id, "chunks_ingested": count, "status": "ok"}
 
 
-def delete_document_impl(doc_id: str) -> dict:
-    """Delete all chunks belonging to a previously ingested document."""
+def delete_document_impl(
+    doc_id: Annotated[
+        str,
+        Field(description="The document ID to delete, as returned by a prior ingest_pdf or ingest_website call."),
+    ],
+) -> dict:
+    """Remove a previously ingested document and all its chunks from the collection.
+
+    Call this when the user asks to remove, forget, or stop searching a specific
+    document they previously had ingested.
+    """
     logger.info("delete_document started", extra={"tool": "delete_document", "doc_id": doc_id})
     try:
         deleted = get_store().delete_document(doc_id)
@@ -133,7 +192,12 @@ def delete_document_impl(doc_id: str) -> dict:
 
 
 def get_status_impl() -> dict:
-    """Report vector store status: chunk count, collection name, embedding model."""
+    """Report the current state of the document collection: how many chunks are
+    stored, the collection name, and which embedding model is in use.
+
+    Useful for confirming whether any documents have been ingested yet, e.g.
+    before attempting a search that would otherwise return nothing.
+    """
     logger.info("get_status started", extra={"tool": "get_status"})
     try:
         status = get_store().status()
