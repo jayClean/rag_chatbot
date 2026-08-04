@@ -86,6 +86,25 @@ instance that runs as one of the Compose services.
    All four services should show as `healthy` once `mcp-client` is up
    (it depends on both `mcp-server` and `ollama` being healthy first).
 
+### Generating secrets for real deployment
+
+The defaults in `.env.example` (`MCP_SERVER_AUTH_TOKEN=changeme-dev-token`,
+`CLIENT_API_KEYS=["changeme-dev-key"]`) are placeholders meant for local,
+single-user use only. If this stack is ever reachable by anyone other than
+you — a shared machine, a VM with an open port, anything beyond
+`localhost` — generate real random values first:
+
+```bash
+./scripts/generate_secrets.sh
+```
+
+Paste the two printed lines into your `.env`, replacing the `changeme-*`
+placeholders, then restart the affected services:
+
+```bash
+docker compose up -d --force-recreate mcp-server mcp-client
+```
+
 ## Using the chat client
 
 The client exposes a small FastAPI HTTP API on `http://localhost:8080`.
