@@ -1,8 +1,11 @@
 from mcp.server import MCPServer
+from starlette.applications import Starlette
+from starlette.routing import Mount
 
 from . import tools
 from .auth import BearerAuthMiddleware
 from .config import settings
+from .health import health_app
 from .logging_config import configure_logging
 
 
@@ -16,17 +19,41 @@ def create_server() -> MCPServer:
     return mcp
 
 
+def create_http_app() -> Starlette:
+    """Build the combined Streamable HTTP ASGI app for this server.
+
+    The MCP app is mounted at "/" and wrapped in BearerAuthMiddleware exactly
+    as before. The health app's route is spliced in as a sibling top-level
+    route (not a `Mount("/health", ...)`), so it never passes through the MCP
+    app's own middleware stack and stays reachable without a bearer token for
+    container healthchecks.
+
+    Note: `Mount("/health", app=health_app)` was tried first, but Starlette's
+    `Mount` only matches sub-paths of the form "/health/..." (its path regex
+    requires a trailing "/" before any remainder) — a bare `GET /health` with
+    no trailing slash never matches the mount at all and instead falls
+    through to the catch-all `Mount("/", app=mcp_app)`. Splicing
+    `health_app.routes` (an exact `Route(path="/health", ...)`) directly into
+    the outer router avoids that pitfall and matches the bare path exactly.
+    """
+    mcp_app = create_server().streamable_http_app(host=settings.mcp_server_host)
+    mcp_app.add_middleware(BearerAuthMiddleware, token=settings.mcp_server_auth_token)
+    return Starlette(
+        routes=[
+            *health_app.routes,
+            Mount("/", app=mcp_app),
+        ]
+    )
+
+
 def main() -> None:
     configure_logging()
-    mcp = create_server()
     if settings.mcp_server_transport == "streamable-http":
-        app = mcp.streamable_http_app(host=settings.mcp_server_host)
-        app.add_middleware(BearerAuthMiddleware, token=settings.mcp_server_auth_token)
         import uvicorn
 
-        uvicorn.run(app, host=settings.mcp_server_host, port=settings.mcp_server_port)
+        uvicorn.run(create_http_app(), host=settings.mcp_server_host, port=settings.mcp_server_port)
     else:
-        mcp.run(transport="stdio")
+        create_server().run(transport="stdio")
 
 
 if __name__ == "__main__":
