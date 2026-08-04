@@ -113,3 +113,23 @@ def test_status_gives_up_after_max_attempts_and_reraises(store):
         store.status()
 
     assert flaky.calls == 3
+
+
+def test_real_qdrant_client_wraps_connection_failure_as_transient():
+    """Anchors the mocked retry-loop tests above to reality: qdrant-client's
+    REST transport wraps every underlying transport exception (including
+    httpx.ConnectError) in ResponseHandlingException before it reaches our
+    code, so a bare `retry_if_exception_type(httpx.TransportError)` never
+    actually matches a real connection failure. `_is_transient_qdrant_error`
+    must correctly unwrap and classify it as transient.
+    """
+    from qdrant_client import QdrantClient
+
+    from mcp_server.qdrant_store import _is_transient_qdrant_error
+
+    client = QdrantClient(url="http://localhost:1", timeout=2)
+    try:
+        client.get_collections()
+        pytest.fail("expected an exception connecting to an unreachable host")
+    except Exception as e:
+        assert _is_transient_qdrant_error(e), f"expected a transient-classified exception, got {type(e)!r}"

@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 import httpx
 from qdrant_client import QdrantClient
+from qdrant_client.http.exceptions import ResponseHandlingException
 from qdrant_client.models import (
     Distance,
     FieldCondition,
@@ -13,7 +14,7 @@ from qdrant_client.models import (
     PointStruct,
     VectorParams,
 )
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from .config import settings
 
@@ -21,8 +22,29 @@ logger = logging.getLogger(__name__)
 
 NAMESPACE = uuid.UUID("f4d5e6a7-1234-5678-9abc-def012345678")
 
+
+def _is_transient_qdrant_error(exc: BaseException) -> bool:
+    """Identify transient (retry-worthy) Qdrant connection failures.
+
+    `qdrant-client`'s REST transport wraps every underlying transport
+    exception -- including `httpx.ConnectError` -- in
+    `qdrant_client.http.exceptions.ResponseHandlingException` before it
+    reaches this code, so a plain `retry_if_exception_type(httpx.TransportError)`
+    never actually matches a real connection failure (confirmed against the
+    installed `qdrant-client` package: the wrapped httpx exception is
+    reachable via the `.source` attribute). Genuine non-transient errors
+    (e.g. bad requests) are not wrapped this way and correctly fail fast.
+    """
+    if isinstance(exc, httpx.TransportError):
+        return True
+    if isinstance(exc, ResponseHandlingException):
+        source = getattr(exc, "source", None)
+        return isinstance(source, httpx.TransportError)
+    return False
+
+
 _qdrant_retry = retry(
-    retry=retry_if_exception_type(httpx.TransportError),
+    retry=retry_if_exception(_is_transient_qdrant_error),
     stop=stop_after_attempt(3),
     wait=wait_exponential(multiplier=0.5, min=0.5, max=4),
     reraise=True,
@@ -123,10 +145,30 @@ class QdrantStore:
         ]
 
     @_qdrant_retry
-    def delete_document(self, doc_id: str) -> int:
-        doc_filter = Filter(must=[FieldCondition(key="doc_id", match=MatchValue(value=doc_id))])
-        count_before = self.client.count(collection_name=self.collection_name, count_filter=doc_filter).count
+    def _count_for_doc(self, doc_filter: Filter) -> int:
+        return self.client.count(collection_name=self.collection_name, count_filter=doc_filter).count
+
+    @_qdrant_retry
+    def _delete_by_filter(self, doc_filter: Filter) -> None:
         self.client.delete(collection_name=self.collection_name, points_selector=doc_filter)
+
+    def delete_document(self, doc_id: str) -> int:
+        # NOTE: deliberately NOT a single @_qdrant_retry-wrapped method. If the
+        # whole read-then-delete sequence were retried as one unit, a retry
+        # triggered by a transient failure that happened AFTER the delete had
+        # already succeeded server-side would re-run count_before against an
+        # already-empty result set and report "deleted 0" for a document that
+        # really was deleted. Retrying each client call individually means a
+        # transient failure on either call is still retried on its own, but a
+        # retry of the delete never re-reads (and thus never staleness-clobbers)
+        # the earlier count. This does not fully solve "delete succeeded but the
+        # response was lost" (delete isn't naturally idempotent the way upsert's
+        # uuid5 point IDs make upsert idempotent) -- that's a harder distributed
+        # systems problem -- but it removes the specific stale-read bug where a
+        # method-level retry re-counts after a real delete already happened.
+        doc_filter = Filter(must=[FieldCondition(key="doc_id", match=MatchValue(value=doc_id))])
+        count_before = self._count_for_doc(doc_filter)
+        self._delete_by_filter(doc_filter)
         return count_before
 
     @_qdrant_retry
