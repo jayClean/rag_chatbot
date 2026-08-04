@@ -64,3 +64,52 @@ def test_delete_document_removes_its_chunks(store):
 def test_status_reports_collection_name(store):
     status = store.status()
     assert status["collection_name"] == "documents"
+
+
+import httpx
+
+
+class _FlakyClientWrapper:
+    """Wraps a real QdrantClient so a chosen method fails with a transient
+    httpx error a fixed number of times before delegating to the real
+    implementation — used to exercise the retry decorator without a real
+    flaky network."""
+
+    def __init__(self, real_client, method_name: str, fail_times: int):
+        self._real_client = real_client
+        self._method_name = method_name
+        self._fail_times = fail_times
+        self.calls = 0
+
+    def __getattr__(self, name):
+        real_attr = getattr(self._real_client, name)
+        if name != self._method_name:
+            return real_attr
+
+        def wrapped(*args, **kwargs):
+            self.calls += 1
+            if self.calls <= self._fail_times:
+                raise httpx.ConnectError("simulated transient network failure")
+            return real_attr(*args, **kwargs)
+
+        return wrapped
+
+
+def test_status_retries_on_transient_connection_error_then_succeeds(store):
+    flaky = _FlakyClientWrapper(store.client, "get_collection", fail_times=2)
+    store.client = flaky
+
+    status = store.status()
+
+    assert status["collection_name"] == "documents"
+    assert flaky.calls == 3
+
+
+def test_status_gives_up_after_max_attempts_and_reraises(store):
+    flaky = _FlakyClientWrapper(store.client, "get_collection", fail_times=5)
+    store.client = flaky
+
+    with pytest.raises(httpx.ConnectError):
+        store.status()
+
+    assert flaky.calls == 3

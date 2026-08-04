@@ -2,6 +2,7 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
+import httpx
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
@@ -12,6 +13,7 @@ from qdrant_client.models import (
     PointStruct,
     VectorParams,
 )
+from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from .config import settings
 
@@ -19,12 +21,20 @@ logger = logging.getLogger(__name__)
 
 NAMESPACE = uuid.UUID("f4d5e6a7-1234-5678-9abc-def012345678")
 
+_qdrant_retry = retry(
+    retry=retry_if_exception_type(httpx.TransportError),
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=0.5, min=0.5, max=4),
+    reraise=True,
+)
+
 
 class QdrantStore:
     def __init__(self, client: QdrantClient | None = None):
         self.client = client or QdrantClient(url=settings.qdrant_url, api_key=settings.qdrant_api_key)
         self.collection_name = settings.qdrant_collection_name
 
+    @_qdrant_retry
     def ensure_collection(self, vector_size: int) -> None:
         existing = [c.name for c in self.client.get_collections().collections]
         if self.collection_name in existing:
@@ -47,6 +57,7 @@ class QdrantStore:
     def _point_id(self, doc_id: str, chunk_index: int) -> str:
         return str(uuid.uuid5(NAMESPACE, f"{doc_id}:{chunk_index}"))
 
+    @_qdrant_retry
     def upsert_chunks(
         self,
         doc_id: str,
@@ -78,6 +89,7 @@ class QdrantStore:
         self.client.upsert(collection_name=self.collection_name, points=points)
         return len(points)
 
+    @_qdrant_retry
     def search(
         self,
         query_vector: list[float],
@@ -110,12 +122,14 @@ class QdrantStore:
             for p in result.points
         ]
 
+    @_qdrant_retry
     def delete_document(self, doc_id: str) -> int:
         doc_filter = Filter(must=[FieldCondition(key="doc_id", match=MatchValue(value=doc_id))])
         count_before = self.client.count(collection_name=self.collection_name, count_filter=doc_filter).count
         self.client.delete(collection_name=self.collection_name, points_selector=doc_filter)
         return count_before
 
+    @_qdrant_retry
     def status(self) -> dict:
         info = self.client.get_collection(self.collection_name)
         return {"vector_count": info.points_count, "collection_name": self.collection_name}

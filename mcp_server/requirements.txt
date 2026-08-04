@@ -7,3 +7,4 @@ requests==2.34.2
 beautifulsoup4==4.15.0
 pydantic-settings==2.14.2
 uvicorn==0.52.1
+tenacity==9.1.4
