@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 from mcp.types import Tool
 
@@ -188,3 +189,40 @@ async def test_run_chat_turn_includes_error_text_from_failed_tool_call():
     assert len(tool_result_entries) == 1
     assert "boom: tool failed" in tool_result_entries[0]["content"]
     assert result["answer"] == "Handled the error."
+
+
+@pytest.mark.asyncio
+async def test_ollama_chat_call_retries_on_transient_error_then_succeeds():
+    final_response = _FakeChatResponse(content="ok after retry", tool_calls=None)
+    mock_chat = AsyncMock(
+        side_effect=[
+            httpx.ConnectError("simulated transient failure"),
+            httpx.ConnectError("simulated transient failure"),
+            final_response,
+        ]
+    )
+
+    fake_session = AsyncMock()
+    fake_session.list_tools.return_value = SimpleNamespace(tools=[])
+
+    with patch("mcp_client.chat.mcp_session", return_value=_FakeSessionCtx(fake_session)), \
+         patch("mcp_client.chat._client.chat", mock_chat):
+        result = await run_chat_turn(history=[], user_message="Hello")
+
+    assert result["answer"] == "ok after retry"
+    assert mock_chat.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_ollama_chat_call_gives_up_after_max_attempts():
+    mock_chat = AsyncMock(side_effect=httpx.ConnectError("simulated transient failure"))
+
+    fake_session = AsyncMock()
+    fake_session.list_tools.return_value = SimpleNamespace(tools=[])
+
+    with patch("mcp_client.chat.mcp_session", return_value=_FakeSessionCtx(fake_session)), \
+         patch("mcp_client.chat._client.chat", mock_chat):
+        with pytest.raises(httpx.ConnectError):
+            await run_chat_turn(history=[], user_message="Hello")
+
+    assert mock_chat.call_count == 3

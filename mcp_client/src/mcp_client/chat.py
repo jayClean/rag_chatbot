@@ -1,6 +1,8 @@
 import logging
 
+import httpx
 from ollama import AsyncClient
+from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from .config import settings
 from .mcp_connection import mcp_session
@@ -11,6 +13,16 @@ logger = logging.getLogger(__name__)
 MAX_TOOL_ITERATIONS = 10
 
 _client = AsyncClient(host=settings.ollama_host)
+
+
+@retry(
+    retry=retry_if_exception_type(httpx.TransportError),
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=0.5, min=0.5, max=4),
+    reraise=True,
+)
+async def _call_ollama_chat(**kwargs):
+    return await _client.chat(**kwargs)
 
 
 def _mcp_tool_to_ollama_tool(tool) -> dict:
@@ -49,7 +61,7 @@ async def run_chat_turn(history: list[dict], user_message: str) -> dict:
             ollama_tools = [_mcp_tool_to_ollama_tool(t) for t in tools_result.tools]
 
             for iteration in range(MAX_TOOL_ITERATIONS):
-                response = await _client.chat(
+                response = await _call_ollama_chat(
                     model=settings.ollama_model,
                     messages=[{"role": "system", "content": SYSTEM_PROMPT}] + messages,
                     tools=ollama_tools,
