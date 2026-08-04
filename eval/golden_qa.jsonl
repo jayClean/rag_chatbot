@@ -1,0 +1,9 @@
+{"question": "What causes climate change?", "expected_source": "climate.txt", "top_k": 5}
+{"question": "What greenhouse gases contribute to global warming?", "expected_source": "climate.txt", "top_k": 5}
+{"question": "What is causing sea levels to rise?", "expected_source": "climate.txt", "top_k": 5}
+{"question": "How does Qdrant search for similar vectors?", "expected_source": "qdrant.txt", "top_k": 5}
+{"question": "What algorithm does Qdrant use for nearest neighbor search?", "expected_source": "qdrant.txt", "top_k": 5}
+{"question": "What kind of metadata filtering does Qdrant support during search?", "expected_source": "qdrant.txt", "top_k": 5}
+{"question": "What transports does MCP support?", "expected_source": "mcp.txt", "top_k": 5}
+{"question": "What is an MCP server responsible for exposing?", "expected_source": "mcp.txt", "top_k": 5}
+{"question": "Why is MCP considered a standardized protocol beneficial for reuse?", "expected_source": "mcp.txt", "top_k": 5}
