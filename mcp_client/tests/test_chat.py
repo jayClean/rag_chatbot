@@ -226,3 +226,18 @@ async def test_ollama_chat_call_gives_up_after_max_attempts():
             await run_chat_turn(history=[], user_message="Hello")
 
     assert mock_chat.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_real_ollama_client_raises_connection_error_on_unreachable_host():
+    """Anchors the mocked retry tests above to reality: the installed `ollama`
+    AsyncClient catches httpx connection failures internally and re-raises
+    them as a builtin ConnectionError, not an httpx exception. This makes a
+    real (failing, fast) connection attempt to an unused local port -- no
+    network access is needed for it to fail immediately.
+    """
+    from ollama import AsyncClient as RealAsyncClient
+
+    unreachable_client = RealAsyncClient(host="http://localhost:1")
+    with pytest.raises(ConnectionError):
+        await unreachable_client.chat(model="x", messages=[{"role": "user", "content": "hi"}])

@@ -16,7 +16,13 @@ _client = AsyncClient(host=settings.ollama_host)
 
 
 @retry(
-    retry=retry_if_exception_type(httpx.TransportError),
+    # The installed `ollama` AsyncClient catches httpx connection failures
+    # (e.g. httpx.ConnectError when the Ollama container is down/starting)
+    # internally and re-raises them as a builtin ConnectionError rather than
+    # an httpx exception, so both types must be retried on. Verified against
+    # the real installed `ollama` package: connecting to an unreachable host
+    # raises `ConnectionError` (builtin), not `httpx.TransportError`.
+    retry=retry_if_exception_type((httpx.TransportError, ConnectionError)),
     stop=stop_after_attempt(3),
     wait=wait_exponential(multiplier=0.5, min=0.5, max=4),
     reraise=True,
