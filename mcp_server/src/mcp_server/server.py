@@ -35,6 +35,15 @@ def create_http_app() -> Starlette:
     through to the catch-all `Mount("/", app=mcp_app)`. Splicing
     `health_app.routes` (an exact `Route(path="/health", ...)`) directly into
     the outer router avoids that pitfall and matches the bare path exactly.
+
+    Important: Starlette's `Mount` does NOT propagate a mounted sub-app's own
+    `lifespan` into the outer app. `mcp_app`'s lifespan is what starts its
+    `StreamableHTTPSessionManager` task group; without explicitly forwarding
+    it here, that task group never gets initialized and every real MCP
+    request (e.g. the `initialize` handshake) fails with
+    `RuntimeError: Task group is not initialized. Make sure to use run().`
+    So we pass `mcp_app.router.lifespan_context` through as the outer app's
+    lifespan to ensure it actually runs.
     """
     mcp_app = create_server().streamable_http_app(host=settings.mcp_server_host)
     mcp_app.add_middleware(BearerAuthMiddleware, token=settings.mcp_server_auth_token)
@@ -42,7 +51,8 @@ def create_http_app() -> Starlette:
         routes=[
             *health_app.routes,
             Mount("/", app=mcp_app),
-        ]
+        ],
+        lifespan=lambda app: mcp_app.router.lifespan_context(mcp_app),
     )
 
 
