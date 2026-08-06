@@ -229,6 +229,34 @@ async def test_ollama_chat_call_gives_up_after_max_attempts():
 
 
 @pytest.mark.asyncio
+async def test_ollama_chat_call_retries_on_builtin_connection_error_then_succeeds():
+    # The real `ollama` client wraps httpx.ConnectError into a builtin
+    # ConnectionError before it reaches our code -- this test proves the
+    # retry decorator actually catches THAT exception type, not just
+    # httpx.ConnectError directly. Reverting the decorator's exception
+    # filter to `retry_if_exception_type(httpx.TransportError)` only
+    # must make this test fail (call_count == 1, not 3).
+    final_response = _FakeChatResponse(content="ok after retry", tool_calls=None)
+    mock_chat = AsyncMock(
+        side_effect=[
+            ConnectionError("simulated builtin connection error"),
+            ConnectionError("simulated builtin connection error"),
+            final_response,
+        ]
+    )
+
+    fake_session = AsyncMock()
+    fake_session.list_tools.return_value = SimpleNamespace(tools=[])
+
+    with patch("mcp_client.chat.mcp_session", return_value=_FakeSessionCtx(fake_session)), \
+         patch("mcp_client.chat._client.chat", mock_chat):
+        result = await run_chat_turn(history=[], user_message="Hello")
+
+    assert result["answer"] == "ok after retry"
+    assert mock_chat.call_count == 3
+
+
+@pytest.mark.asyncio
 async def test_real_ollama_client_raises_connection_error_on_unreachable_host():
     """Anchors the mocked retry tests above to reality: the installed `ollama`
     AsyncClient catches httpx connection failures internally and re-raises

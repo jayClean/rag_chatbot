@@ -115,6 +115,73 @@ def test_status_gives_up_after_max_attempts_and_reraises(store):
     assert flaky.calls == 3
 
 
+from qdrant_client.http.exceptions import ResponseHandlingException
+
+
+def test_status_retries_on_wrapped_response_handling_exception_then_succeeds(store):
+    class _FlakyResponseHandlingWrapper:
+        """Like _FlakyClientWrapper, but raises the real ResponseHandlingException
+        shape that qdrant-client actually wraps connection failures in --
+        proves the retry decorator's predicate is actually wired to the
+        decorator, not just correct in isolation. Reverting the decorator's
+        retry filter to `retry_if_exception_type(httpx.TransportError)` only
+        must make this test fail (calls == 1, not 3)."""
+
+        def __init__(self, real_client, method_name: str, fail_times: int):
+            self._real_client = real_client
+            self._method_name = method_name
+            self._fail_times = fail_times
+            self.calls = 0
+
+        def __getattr__(self, name):
+            real_attr = getattr(self._real_client, name)
+            if name != self._method_name:
+                return real_attr
+
+            def wrapped(*args, **kwargs):
+                self.calls += 1
+                if self.calls <= self._fail_times:
+                    raise ResponseHandlingException(httpx.ConnectError("simulated transient failure"))
+                return real_attr(*args, **kwargs)
+
+            return wrapped
+
+    flaky = _FlakyResponseHandlingWrapper(store.client, "get_collection", fail_times=2)
+    store.client = flaky
+
+    status = store.status()
+
+    assert status["collection_name"] == "documents"
+    assert flaky.calls == 3
+
+
+def test_status_does_not_retry_non_transient_response_handling_exception(store):
+    class _AlwaysNonTransientWrapper:
+        def __init__(self, real_client, method_name: str):
+            self._real_client = real_client
+            self._method_name = method_name
+            self.calls = 0
+
+        def __getattr__(self, name):
+            real_attr = getattr(self._real_client, name)
+            if name != self._method_name:
+                return real_attr
+
+            def wrapped(*args, **kwargs):
+                self.calls += 1
+                raise ResponseHandlingException(ValueError("not a transport error"))
+
+            return wrapped
+
+    non_transient = _AlwaysNonTransientWrapper(store.client, "get_collection")
+    store.client = non_transient
+
+    with pytest.raises(ResponseHandlingException):
+        store.status()
+
+    assert non_transient.calls == 1
+
+
 def test_real_qdrant_client_wraps_connection_failure_as_transient():
     """Anchors the mocked retry-loop tests above to reality: qdrant-client's
     REST transport wraps every underlying transport exception (including
