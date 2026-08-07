@@ -1,248 +1,172 @@
-# RAG System Documentation
+# RAG MCP Chatbot
 
 ## Overview
 
-This Retrieval-Augmented Generation (RAG) system allows you to ingest documents (PDFs and websites), store their content in a vector database, and ask questions about the ingested information. The system uses FastAPI for the backend, FAISS for vector storage, and Ollama for local LLM inference.
+This is a Retrieval-Augmented Generation (RAG) system built around the Model
+Context Protocol (MCP). It has two independently deployable pieces:
+
+- **`mcp_server/`** — an MCP server exposing RAG tools (`search_docs`,
+  `ingest_pdf`, `ingest_website`, `delete_document`, `get_status`) backed by
+  [Qdrant](https://qdrant.tech/) as the vector store. It speaks the standard
+  MCP protocol over Streamable HTTP (or stdio), so it can be used by *any*
+  MCP-compatible client — this repo's own chat client, Claude Desktop, Claude
+  Code, or any other MCP client — not just the bundled one.
+- **`mcp_client/`** — a FastAPI app + CLI that connects to the MCP server as
+  an MCP client and drives a chat loop, using a local [Ollama](https://ollama.com/)
+  model as the LLM. The model decides when to call the MCP tools (e.g. to
+  ingest a document or search existing ones) as part of answering a chat
+  message — there are no separate `/ingest/*` REST endpoints.
+
+The whole stack (Qdrant, Ollama, the MCP server, and the chat client) runs
+via Docker Compose and requires **no paid API key** — everything runs
+locally/self-hosted.
 
 ## Prerequisites
 
-- Python 3.8+
-- Ollama installed locally (for LLM inference)
-- At least one model downloaded in Ollama (e.g., mistral)
+- [Docker](https://docs.docker.com/get-docker/)
+- [Docker Compose](https://docs.docker.com/compose/) (v2, bundled with recent
+  Docker Desktop / Docker Engine — `docker compose ...`)
 
-## Installation
+No LLM API key is required. The chat client talks to a local Ollama
+instance that runs as one of the Compose services.
 
-1. Clone the repository:
+## Setup
+
+1. Copy the example environment file:
+
    ```bash
-   git clone https://github.com/jayClean/rag_chatbot.git
-   cd rag_chatbot
+   cp .env.example .env
    ```
 
-2. Create a virtual environment:
+   The defaults in `.env.example` work as-is for local use. Note that
+   `MCP_SERVER_AUTH_TOKEN` and `CLIENT_API_KEYS` are dev-placeholder values
+   (`changeme-dev-token` / `changeme-dev-key`) — fine for local development,
+   but should be changed to real secrets before running this anywhere beyond
+   your own machine.
+
+2. Build and start the full stack:
+
    ```bash
-   python -m venv venv
-   source venv/bin/activate  # On Windows: venv\Scripts\activate
+   docker compose up --build -d
    ```
 
-3. Install dependencies:
+   This brings up four services on the `rag_net` Docker network:
+
+   | Service      | Purpose                              | Host port |
+   |--------------|---------------------------------------|-----------|
+   | `qdrant`     | Vector database                       | `6333`    |
+   | `ollama`     | Local LLM inference                   | `11434`   |
+   | `mcp-server` | MCP server (RAG tools)                | internal only |
+   | `mcp-client` | FastAPI chat app                      | `8080`    |
+
+   `mcp-server` is intentionally not published to the host — `mcp-client`
+   reaches it over the internal Compose network at
+   `http://mcp-server:8000/mcp`. If you want to point an external MCP client
+   (Claude Desktop, Claude Code, etc.) at the server directly, either publish
+   a port for it in `docker-compose.yml` or run it standalone outside Compose.
+
+3. **One-time model pull.** The `ollama` service starts with no models
+   downloaded. Pull the model the client expects (`llama3.1` by default,
+   matching `OLLAMA_MODEL` in `.env.example`):
+
    ```bash
-   pip install -r requirements.txt
+   docker compose exec ollama ollama pull llama3.1
    ```
 
-## Requirements
+   This downloads several gigabytes and only needs to be run once — the
+   model is stored in the `ollama_data` Docker volume and persists across
+   `docker compose up`/`down` cycles (as long as the volume isn't removed).
 
-Create a `requirements.txt` file with the following dependencies:
+4. Check that everything is healthy:
 
-```
-fastapi==0.104.1
-uvicorn==0.23.2
-pydantic==2.4.2
-python-multipart==0.0.6
-requests==2.31.0
-PyPDF2==1.26.0
-beautifulsoup4==4.12.2
-sentence-transformers==2.2.2
-faiss-cpu==1.7.4
-numpy==1.24.3
-```
-
-## Project Structure
-
-```
-rag-system/
-├── main.py                # FastAPI application
-├── rag_pipeline.py        # Core RAG functionality
-├── embedder.py            # Text embedding functions
-├── retriever.py           # Vector search functions
-├── vector_store.py        # Vector store management
-├── loaders/
-│   ├── __init__.py
-│   ├── pdf_loader.py      # PDF processing
-│   └── web_scraper.py     # Website processing
-├── vector_store/          # Directory for storing vectors (created automatically)
-└── requirements.txt
-```
-
-## Running the Application
-
-1. Make sure Ollama is running:
    ```bash
-   ollama serve
+   docker compose ps
    ```
 
-2. Pull a model if you haven't already:
-   ```bash
-   ollama pull mistral
-   ```
+   All four services should show as `healthy` once `mcp-client` is up
+   (it depends on both `mcp-server` and `ollama` being healthy first).
 
-3. Start the FastAPI server:
-   ```bash
-   uvicorn main:app --reload
-   ```
+### Generating secrets for real deployment
 
-4. The API will be available at http://localhost:8000
-
-## API Usage
-
-### 1. Ingest a PDF Document
+The defaults in `.env.example` (`MCP_SERVER_AUTH_TOKEN=changeme-dev-token`,
+`CLIENT_API_KEYS=["changeme-dev-key"]`) are placeholders meant for local,
+single-user use only. If this stack is ever reachable by anyone other than
+you — a shared machine, a VM with an open port, anything beyond
+`localhost` — generate real random values first:
 
 ```bash
-curl -X POST http://localhost:8000/ingest/pdf \
-  -H "Content-Type: multipart/form-data" \
-  -F "file=@/path/to/your/document.pdf"
+./scripts/generate_secrets.sh
 ```
 
-Response:
+Paste the two printed lines into your `.env`, replacing the `changeme-*`
+placeholders, then restart the affected services:
+
+```bash
+docker compose up -d --force-recreate mcp-server mcp-client
+```
+
+## Using the chat client
+
+The client exposes a small FastAPI HTTP API on `http://localhost:8080`.
+
+### Health check
+
+```bash
+curl http://localhost:8080/health
+```
+
 ```json
-{
-  "message": "PDF ingested",
-  "chunks": 10
-}
+{"status": "ok"}
 ```
 
-### 2. Ingest a Website
+### Chat
 
 ```bash
-curl -X POST http://localhost:8000/ingest/website \
+curl -X POST http://localhost:8080/chat \
   -H "Content-Type: application/json" \
-  -d '{"url": "https://example.com"}'
+  -H "X-API-Key: changeme-dev-key" \
+  -d '{"message": "Ingest https://example.com and summarize it"}'
 ```
 
-Response:
 ```json
 {
-  "message": "Website ingested",
-  "chunks": 15
+  "session_id": "b3f1...",
+  "answer": "...",
+  "tool_calls": ["ingest_website"]
 }
 ```
 
-### 3. Ask a Question
+`X-API-Key` must be one of the keys listed in `CLIENT_API_KEYS` in `.env`
+(default: `changeme-dev-key`). Pass `session_id` from a previous response in
+the request body to continue the same conversation with history.
+
+Ingesting documents (PDF or website) and searching them is **not** done via
+separate REST endpoints — the underlying Ollama model calls the
+`ingest_pdf`, `ingest_website`, `search_docs`, `delete_document`, and
+`get_status` MCP tools itself, as needed, while producing its chat response.
+Just describe what you want in the `message` field (e.g. "ingest this PDF at
+path X" or "what have I ingested so far?") and the model will invoke the
+appropriate tool(s).
+
+## Using the MCP server independently
+
+`mcp-server` is a standard MCP server and isn't tied to `mcp-client`. Any
+MCP-capable client — Claude Desktop, Claude Code, or a custom integration —
+can connect to it (over stdio when run directly with
+`python -m mcp_server.server`, or over Streamable HTTP when
+`MCP_SERVER_TRANSPORT=streamable-http`, as it runs in Docker Compose) and
+call `search_docs`, `ingest_pdf`, `ingest_website`, `delete_document`, and
+`get_status` directly, without going through the bundled chat client at all.
+
+## Stopping the stack
 
 ```bash
-curl -X POST http://localhost:8000/ask \
-  -H "Content-Type: application/json" \
-  -d '{"question": "What information is contained in the documents?"}'
+docker compose down
 ```
 
-Response:
-```json
-{
-  "answer": "The documents contain information about..."
-}
-```
-
-### 4. Check Vector Store Status
-
-```bash
-curl -X GET http://localhost:8000/status/vector-store
-```
-
-Response:
-```json
-{
-  "vector_store_empty": false,
-  "vector_count": 25
-}
-```
-
-## Step-by-Step Usage Guide
-
-### Step 1: Start the Services
-
-1. Start Ollama:
-   ```bash
-   ollama serve
-   ```
-
-2. Start the RAG API:
-   ```bash
-   uvicorn main:app --reload
-   ```
-
-### Step 2: Ingest Documents
-
-#### Option A: Using the API Directly
-
-1. Ingest a PDF:
-   ```bash
-   curl -X POST http://localhost:8000/ingest/pdf \
-     -H "Content-Type: multipart/form-data" \
-     -F "file=@/path/to/your/document.pdf"
-   ```
-
-2. Ingest a website:
-   ```bash
-   curl -X POST http://localhost:8000/ingest/website \
-     -H "Content-Type: application/json" \
-     -d '{"url": "https://example.com"}'
-   ```
-
-#### Option B: Using the Swagger UI
-
-1. Open http://localhost:8000/docs in your browser
-2. Navigate to the `/ingest/pdf` or `/ingest/website` endpoint
-3. Click "Try it out"
-4. Upload your PDF file or enter a website URL
-5. Click "Execute"
-
-### Step 3: Ask Questions
-
-#### Option A: Using the API Directly
-
-```bash
-curl -X POST http://localhost:8000/ask \
-  -H "Content-Type: application/json" \
-  -d '{"question": "What are the key points in the document?"}'
-```
-
-#### Option B: Using the Swagger UI
-
-1. Open http://localhost:8000/docs in your browser
-2. Navigate to the `/ask` endpoint
-3. Click "Try it out"
-4. Enter your question
-5. Click "Execute"
-
-### Step 4: Check Status (Optional)
-
-To verify that documents have been ingested:
-
-```bash
-curl -X GET http://localhost:8000/status/vector-store
-```
-
-## Troubleshooting
-
-### Common Issues
-
-1. **"Model not found" error**:
-   - Solution: Pull the model using `ollama pull mistral`
-
-2. **Timeout errors**:
-   - Solution: Increase the timeout in `rag_pipeline.py` or try with a smaller document
-
-3. **"No such file or directory" for vector store**:
-   - Solution: The system will automatically create the directory on first use
-
-4. **Empty responses from the LLM**:
-   - Solution: Check that Ollama is running and the model is properly loaded
-
-### Logs
-
-Check the application logs for detailed error information. The system logs errors at various levels to help diagnose issues.
-
-## Advanced Configuration
-
-You can modify the following parameters in the code:
-
-- `max_context_length` in `rag_pipeline.py`: Controls how much context is sent to the LLM
-- `dim` in `retriever.py`: Embedding dimension (should match your embedding model)
-- Models list in `rag_pipeline.py`: Change the list of models to try
+Add `-v` to also remove the named volumes (`qdrant_storage`, `ollama_data`)
+if you want to wipe ingested vectors and downloaded models.
 
 ## License
 
 MIT
-
-## Contributing
-
-Contributions are welcome! Please feel free to submit a Pull Request.
