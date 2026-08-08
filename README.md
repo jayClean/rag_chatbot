@@ -17,8 +17,11 @@ Context Protocol (MCP). It has two independently deployable pieces:
   ingest a document or search existing ones) as part of answering a chat
   message — there are no separate `/ingest/*` REST endpoints.
 
-The whole stack (Qdrant, Ollama, the MCP server, and the chat client) runs
-via Docker Compose and requires **no paid API key** — everything runs
+Qdrant, the MCP server, and the chat client run via Docker Compose. Ollama
+runs **natively on the host**, not in Docker — Docker Desktop's Linux VM has
+no GPU/Metal passthrough on macOS, so a containerized Ollama is stuck on
+CPU-only inference and is dramatically slower than running it directly on
+the host. The whole setup requires **no paid API key** — everything runs
 locally/self-hosted.
 
 ## Prerequisites
@@ -26,9 +29,13 @@ locally/self-hosted.
 - [Docker](https://docs.docker.com/get-docker/)
 - [Docker Compose](https://docs.docker.com/compose/) (v2, bundled with recent
   Docker Desktop / Docker Engine — `docker compose ...`)
+- [Ollama](https://ollama.com/download), installed and running natively on
+  the host (`ollama serve`, or the Ollama.app menu-bar app) — **not** via
+  Docker
 
-No LLM API key is required. The chat client talks to a local Ollama
-instance that runs as one of the Compose services.
+No LLM API key is required. The chat client talks to this native Ollama
+instance over `http://host.docker.internal:11434`, which Docker Desktop
+resolves to the host automatically (Mac/Windows, no extra config needed).
 
 ## Setup
 
@@ -44,18 +51,29 @@ instance that runs as one of the Compose services.
    but should be changed to real secrets before running this anywhere beyond
    your own machine.
 
-2. Build and start the full stack:
+2. Start Ollama natively and pull the model the client expects (`qwen3:8b`
+   by default, matching `OLLAMA_MODEL` in `.env.example`):
+
+   ```bash
+   ollama serve &          # or launch the Ollama.app menu-bar app instead
+   ollama pull qwen3:8b
+   ```
+
+   This downloads several gigabytes and only needs to be run once — the
+   model is stored in Ollama's own local storage (`~/.ollama`), independent
+   of Docker entirely.
+
+3. Build and start the Dockerized services:
 
    ```bash
    docker compose up --build -d
    ```
 
-   This brings up four services on the `rag_net` Docker network:
+   This brings up three services on the `rag_net` Docker network:
 
    | Service      | Purpose                              | Host port |
    |--------------|---------------------------------------|-----------|
    | `qdrant`     | Vector database                       | `6333`    |
-   | `ollama`     | Local LLM inference                   | `11434`   |
    | `mcp-server` | MCP server (RAG tools)                | internal only |
    | `mcp-client` | FastAPI chat app                      | `8080`    |
 
@@ -65,26 +83,15 @@ instance that runs as one of the Compose services.
    (Claude Desktop, Claude Code, etc.) at the server directly, either publish
    a port for it in `docker-compose.yml` or run it standalone outside Compose.
 
-3. **One-time model pull.** The `ollama` service starts with no models
-   downloaded. Pull the model the client expects (`llama3.1` by default,
-   matching `OLLAMA_MODEL` in `.env.example`):
-
-   ```bash
-   docker compose exec ollama ollama pull llama3.1
-   ```
-
-   This downloads several gigabytes and only needs to be run once — the
-   model is stored in the `ollama_data` Docker volume and persists across
-   `docker compose up`/`down` cycles (as long as the volume isn't removed).
-
 4. Check that everything is healthy:
 
    ```bash
    docker compose ps
+   ollama ps   # confirm the model is loaded and using GPU (PROCESSOR column)
    ```
 
-   All four services should show as `healthy` once `mcp-client` is up
-   (it depends on both `mcp-server` and `ollama` being healthy first).
+   All three Compose services should show as `healthy` once `mcp-client` is
+   up (it depends on `mcp-server` being healthy first).
 
 ### Generating secrets for real deployment
 
@@ -164,8 +171,10 @@ call `search_docs`, `ingest_pdf`, `ingest_website`, `delete_document`, and
 docker compose down
 ```
 
-Add `-v` to also remove the named volumes (`qdrant_storage`, `ollama_data`)
-if you want to wipe ingested vectors and downloaded models.
+Add `-v` to also remove the named volume (`qdrant_storage`) if you want to
+wipe ingested vectors. To stop Ollama, since it runs natively rather than in
+Docker: `pkill ollama` (or quit the Ollama.app menu-bar app). Its downloaded
+models live in `~/.ollama` and aren't affected by `docker compose down`.
 
 ## License
 
