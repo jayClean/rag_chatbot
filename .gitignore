@@ -175,3 +175,6 @@ cython_debug/
 
 # Crawl4AI
 .crawl4ai/
+
+# macOS
+.DS_Store

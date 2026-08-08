@@ -1,0 +1,18 @@
+# Caddy automatically obtains and renews a Let's Encrypt TLS certificate for
+# the domain below on first startup -- no manual cert setup needed. This
+# requires DNS for the domain to already point at this VPS's public IP
+# before Caddy starts (see docs/DEPLOYMENT.md), and ports 80/443 open.
+#
+# Replace the placeholder domain with your real one before deploying.
+
+your-domain.example.com {
+	reverse_proxy mcp-client:8080
+
+	encode gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+	}
+}

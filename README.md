@@ -165,6 +165,13 @@ can connect to it (over stdio when run directly with
 call `search_docs`, `ingest_pdf`, `ingest_website`, `delete_document`, and
 `get_status` directly, without going through the bundled chat client at all.
 
+## Deploying to production
+
+Everything above assumes local Docker Compose on `localhost`. For an actual
+internet-reachable deployment (VPS + TLS + domain, Ollama kept on your Mac
+over a private Tailscale connection for GPU acceleration), see
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
 ## Stopping the stack
 
 ```bash

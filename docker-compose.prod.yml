@@ -1,0 +1,49 @@
+# Production override for docker-compose.yml. Use both files together:
+#
+#     docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d
+#
+# Differences from local dev:
+# - Adds `caddy`, which terminates TLS (automatic Let's Encrypt certs) and
+#   reverse-proxies to `mcp-client`. It is the only service exposed to the
+#   public internet (ports 80/443).
+# - `qdrant` and `mcp-client` no longer publish ports to the host at all --
+#   they're only reachable over the internal `rag_net` Docker network, by
+#   `caddy` and by each other. Publishing 6333/8080 publicly (the local-dev
+#   defaults) would let anyone on the internet hit them directly, bypassing
+#   Caddy's TLS and any future rate limiting/allowlisting done at that layer.
+# - `OLLAMA_HOST` is overridden to `${TAILSCALE_MAC_IP}` (set in `.env`) --
+#   your Mac's Tailscale IP, e.g. `http://100.x.y.z:11434`. This only works
+#   once Tailscale is installed and connected on both the VPS and your Mac
+#   (see docs/DEPLOYMENT.md) -- do not point this at a public IP, Ollama has
+#   no authentication of its own.
+
+services:
+  qdrant:
+    ports: !reset []
+
+  mcp-server:
+    restart: unless-stopped
+
+  mcp-client:
+    restart: unless-stopped
+    ports: !reset []
+    environment:
+      OLLAMA_HOST: ${TAILSCALE_MAC_IP}
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      mcp-client:
+        condition: service_healthy
+
+volumes:
+  caddy_data:
+  caddy_config:
